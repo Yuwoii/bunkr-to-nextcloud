@@ -1,5 +1,9 @@
 # bunkr-to-nextcloud
 
+[![CI](https://github.com/Yuwoii/bunkr-to-nextcloud/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuwoii/bunkr-to-nextcloud/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Yuwoii/bunkr-to-nextcloud)](https://github.com/Yuwoii/bunkr-to-nextcloud/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Paste a Bunkr link in a private Discord channel, get the video in your Nextcloud.
 
 You post a Bunkr **single-file** link (`https://bunkr.<tld>/f/<slug>`) as a message in one Discord channel. A small
@@ -105,9 +109,12 @@ sudo scripts/setup-dirs.sh
 **5. Start.**
 
 ```sh
-docker compose up -d --build
+docker compose pull          # prebuilt images from ghcr.io (amd64 + arm64), tag = BUNKR_VERSION
+docker compose up -d
 docker compose logs -f
 ```
+
+Prefer building yourself? `docker compose up -d --build` builds both images from `./worker` and `./bot` instead.
 
 Post `https://bunkr.<tld>/f/<slug>` in the channel: 📥 right away, ✅ or ❌ when the download is done.
 
@@ -221,6 +228,12 @@ CI runs the same checks plus a Docker build of both images: [.github/workflows/c
 Only download content you have the right to download and store. You are responsible for complying with copyright
 law and with Bunkr's terms of service. This project is not affiliated with, endorsed by or connected to Bunkr,
 Discord or Nextcloud.
+
+## Upgrading
+
+Read the [CHANGELOG](CHANGELOG.md), then `git pull`, set `BUNKR_VERSION` (or keep `latest`) and
+`docker compose pull && docker compose up -d`. A restart mid-download drops that download's `.part` file and
+the job starts again from zero; pending jobs in `inbox/` are kept.
 
 ## License
 

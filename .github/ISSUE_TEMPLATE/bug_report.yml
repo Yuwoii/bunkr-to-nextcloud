@@ -1,0 +1,35 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **`BK_PARSE` on every link?** Bunkr probably changed its page layout or domains — check open issues first.
+        Never paste Discord tokens, signed CDN URLs (`?token=…&ex=…`), or links to the content you downloaded.
+  - type: input
+    id: version
+    attributes: { label: Version, description: "BUNKR_VERSION / image tag or git commit", placeholder: "1.0.0" }
+    validations: { required: true }
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options: [bot, worker, host units (rescan), setup / docs]
+    validations: { required: true }
+  - type: input
+    id: code
+    attributes:
+      label: Reason code shown by the bot
+      placeholder: "BK_HTTP"
+  - type: textarea
+    id: what
+    attributes:
+      label: "What happened, and what did you expect?"
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`docker compose logs worker bot` around the failure (logs never contain tokens, but double-check)."
+      render: text

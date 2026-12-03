@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+  - package-ecosystem: npm
+    directory: /bot
+    schedule: { interval: monthly }
+    groups:
+      bot-deps: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directories: [/bot, /worker]
+    schedule: { interval: monthly }

@@ -6,7 +6,8 @@
 #
 # 1. sudo scripts/setup-dirs.sh            (creates DATA_DIR subdirs with the right owners/modes)
 # 2. cp .env.example .env && chmod 600 .env, then fill it in
-# 3. docker compose up -d --build
+# 3. docker compose pull && docker compose up -d   (prebuilt images from ghcr.io)
+#    or: docker compose up -d --build                 (build locally from ./worker and ./bot)
 # 4. sudo host/install.sh ...              (optional: makes Nextcloud index new files right away)
 #
 # Validate: docker compose config --quiet
@@ -19,7 +20,7 @@ name: bunkr-to-nextcloud
 services:
   worker:
     build: ./worker
-    image: bunkr-to-nextcloud-worker:local
+    image: ghcr.io/yuwoii/bunkr-to-nextcloud-worker:${BUNKR_VERSION:-latest}
     container_name: bunkr-to-nextcloud-worker
     restart: unless-stopped
     # Must be the uid/gid that owns the Nextcloud data directory, so downloads belong to Nextcloud natively.
@@ -76,7 +77,7 @@ services:
 
   bot:
     build: ./bot
-    image: bunkr-to-nextcloud-bot:local
+    image: ghcr.io/yuwoii/bunkr-to-nextcloud-bot:${BUNKR_VERSION:-latest}
     container_name: bunkr-to-nextcloud-bot
     restart: unless-stopped
     user: "${BOT_UID:-1000}:${BOT_GID:-1000}"
