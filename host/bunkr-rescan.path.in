@@ -1,0 +1,15 @@
+# bunkr-rescan.path: watch the rescan trigger dir and start bunkr-rescan.service while it is non-empty.
+# The worker touches <trigger dir>/<jobId> after each finished download; the service runs
+# `occ files:scan` on the configured folder and deletes the triggers it saw.
+# Template: install.sh replaces the @...@ placeholders and writes the result to /etc/systemd/system/.
+[Unit]
+Description=Watch bunkr-to-nextcloud rescan triggers (Nextcloud indexing)
+Documentation=https://github.com/Yuwoii/bunkr-to-nextcloud/blob/main/host/README.md
+RequiresMountsFor=@RESCAN_DIR@
+
+[Path]
+DirectoryNotEmpty=@RESCAN_DIR@
+Unit=bunkr-rescan.service
+
+[Install]
+WantedBy=paths.target

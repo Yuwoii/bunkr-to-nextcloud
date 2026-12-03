@@ -1,0 +1,26 @@
+# bunkr-rescan.service: index new downloads in Nextcloud (started by bunkr-rescan.path).
+# Runs as an account in the docker group; see rescan.sh for the trigger contract.
+# Template: install.sh replaces the @...@ placeholders and writes the result to /etc/systemd/system/.
+[Unit]
+Description=Nextcloud files:scan for bunkr-to-nextcloud downloads
+Documentation=https://github.com/Yuwoii/bunkr-to-nextcloud/blob/main/host/README.md
+After=docker.service
+Wants=docker.service
+RequiresMountsFor=@RESCAN_DIR@
+# rescan.sh backs off itself on failure (RESCAN_FAIL_SLEEP), so a broken scan retries about once a
+# minute instead of tripping the start rate limit, which would leave the .path unit stuck in "failed".
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=@RUN_USER@
+Group=@RUN_GROUP@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@RESCAN_SH@
+# rescan.sh bounds the scan with `timeout` (RESCAN_TIMEOUT, default 600 s); this is only a backstop
+# (scan + failure back-off).
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+SyslogIdentifier=bunkr-rescan

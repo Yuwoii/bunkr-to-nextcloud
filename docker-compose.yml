@@ -1,0 +1,111 @@
+# bunkr-to-nextcloud: Discord bot (front door) + download worker.
+#
+#   Discord channel ──► bot ──► ${DATA_DIR}/inbox/<id>.json ──► worker ──► ${NEXTCLOUD_FOLDER}/<file>
+#                        ▲                                        │
+#                        └──── ${DATA_DIR}/results/<id>.json ◄────┘   (+ ${DATA_DIR}/rescan/<id> for host/)
+#
+# 1. sudo scripts/setup-dirs.sh            (creates DATA_DIR subdirs with the right owners/modes)
+# 2. cp .env.example .env && chmod 600 .env, then fill it in
+# 3. docker compose up -d --build
+# 4. sudo host/install.sh ...              (optional: makes Nextcloud index new files right away)
+#
+# Validate: docker compose config --quiet
+#
+# Regexes: values coming from .env are inserted as-is (no escaping needed there). If you hard-code a regex
+# in THIS file instead, write every "$" as "$$", e.g.  BUNKR_PAGE_HOST_RE: "^(www\\.)?bunkrr?\\.[a-z]{2,6}$$"
+
+name: bunkr-to-nextcloud
+
+services:
+  worker:
+    build: ./worker
+    image: bunkr-to-nextcloud-worker:local
+    container_name: bunkr-to-nextcloud-worker
+    restart: unless-stopped
+    # Must be the uid/gid that owns the Nextcloud data directory, so downloads belong to Nextcloud natively.
+    # 33:33 = www-data in the official `nextcloud` image (Debian based). For the alpine `nextcloud:*-fpm-alpine`
+    # images use 82:82; for linuxserver.io / other images use the PUID/PGID they run as (check with
+    # `stat -c '%u:%g' <nextcloud data dir>`). Set WORKER_UID / WORKER_GID in .env and rerun setup-dirs.sh.
+    user: "${WORKER_UID:-33}:${WORKER_GID:-33}"
+    environment:
+      BUNKR_DEST: /dest
+      BUNKR_INBOX_DIR: /inbox
+      BUNKR_RESULTS_DIR: /results
+      BUNKR_RESCAN_DIR: ${BUNKR_RESCAN_DIR:-/rescan} # "off" = no trigger files (no host/ unit)
+      BUNKR_STATE_DIR: /state
+      # Host allowlists (anchored regexes). Empty = the worker's built-in default. One BUNKR_HOST_RE feeds
+      # both the bot and the worker's page allowlist, so they can't drift apart.
+      BUNKR_PAGE_HOST_RE: ${BUNKR_HOST_RE:-}
+      BUNKR_SIGN_HOST_RE: ${BUNKR_SIGN_HOST_RE:-}
+      BUNKR_MEDIA_HOST_RE: ${BUNKR_MEDIA_HOST_RE:-}
+      BUNKR_MAX_FILE_GB: ${BUNKR_MAX_FILE_GB:-5}
+      BUNKR_MIN_FREE_GB: ${BUNKR_MIN_FREE_GB:-20}
+      BUNKR_ATTEMPTS: ${BUNKR_ATTEMPTS:-4}
+      BUNKR_STALL_SECONDS: ${BUNKR_STALL_SECONDS:-120}
+      BUNKR_TOTAL_TIMEOUT_MIN: ${BUNKR_TOTAL_TIMEOUT_MIN:-120}
+      BUNKR_POLL_MS: ${BUNKR_POLL_MS:-5000}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    # No published ports, no Docker socket, no Discord token.
+    volumes:
+      # rw: the .part file and the final rename live in the SAME directory (atomic, never EXDEV).
+      - ${NEXTCLOUD_FOLDER:?set NEXTCLOUD_FOLDER in .env}:/dest
+      - ${DATA_DIR:?set DATA_DIR in .env}/inbox:/inbox:ro
+      - ${DATA_DIR}/results:/results
+      - ${DATA_DIR}/rescan:/rescan
+      - ${DATA_DIR}/state:/state
+    healthcheck:
+      # The heartbeat is written every 30 s by a timer, independent of a running download.
+      test: ["CMD", "node", "-e", "process.exit(Date.now()-require('fs').statSync('/state/heartbeat').mtimeMs<180000?0:1)"]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  bot:
+    build: ./bot
+    image: bunkr-to-nextcloud-bot:local
+    container_name: bunkr-to-nextcloud-bot
+    restart: unless-stopped
+    user: "${BOT_UID:-1000}:${BOT_GID:-1000}"
+    # DISCORD_* are checked by the bot itself: if one is missing it logs "<NAME> is required" and exits.
+    environment:
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_OWNER_ID: ${DISCORD_OWNER_ID:-}
+      DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID:-}
+      BUNKR_INBOX_DIR: /data/inbox
+      BUNKR_RESULTS_DIR: /data/results
+      BOT_STATE_DIR: /app/state
+      BUNKR_HOST_RE: ${BUNKR_HOST_RE:-}
+      BUNKR_DEST_LABEL: ${BUNKR_DEST_LABEL:-Videos}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    # No published ports. The bot never contacts Bunkr and never sees Nextcloud data.
+    volumes:
+      - ${DATA_DIR}/inbox:/data/inbox # rw: writes jobs, sweeps expired ones that already have a result
+      - ${DATA_DIR}/results:/data/results:ro
+      - ${DATA_DIR}/bot-state:/app/state # replied.json
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

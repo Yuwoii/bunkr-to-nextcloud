@@ -1,0 +1,23 @@
+# Secrets: never commit a real env file or any backup of one.
+.env
+.env.*
+*.env
+!.env.example
+
+# Runtime data. DATA_DIR should live outside the checkout (e.g. /srv/bunkr-to-nextcloud);
+# these patterns are a safety net in case it is pointed inside the repo.
+/data/
+inbox/
+results/
+rescan/
+state/
+bot-state/
+
+# Build / tooling output
+node_modules/
+dist/
+coverage/
+npm-debug.log*
+*.part
+*.tgz
+.DS_Store

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sample Clip &amp; Test [1080p].mp4 | Bunkr</title>
+    <!-- SYNTHETIC test fixture. It reproduces only the structure the parser relies on; it is not a saved page. -->
+    <meta property="og:type" content="video.other">
+    <meta property="og:title" content="Sample Clip &amp; Test [1080p].mp4">
+    <meta property="og:image" content="https://static.scdn.st/00000000-0000-4000-8000-000000000000/thumbs/sample.png">
+    <script src="https://ads.example.invalid/x.js" async></script>
+</head>
+<body>
+    <section>
+        <h1>Sample Clip &amp; Test [1080p].mp4</h1>
+        <div>
+            <video id="player" controls preload="none"></video>
+            <script type="text/javascript">
+                var videoCoverUrl = "https:\/\/static.scdn.st\/00000000-0000-4000-8000-000000000000\/thumbs\/sample.png";
+                var jsCDN         = "https:\/\/media-1.scdn.st\/storage\/media\/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d.mp4";
+                var jsType        = "video\/mp4";
+                var jsSlug        = "AbCdEf123456";
+                var signUrl       = "https://glb-apisign.cdn.cr/sign";
+            </script>
+        </div>
+    </section>
+    <script>
+// The page's own player code (never executed by the worker, which reads the page as text only).
+async function getSignedUrl(rawUrl) {
+    const path = new URL(rawUrl).pathname;
+    const res = await fetch(signUrl + "?path=" + encodeURIComponent(path));
+    const { token, ex } = await res.json();
+    return rawUrl + "?token=" + token + "&ex=" + ex;
+}
+(async () => {
+    const signedUrl = await getSignedUrl(jsCDN);
+    document.getElementById("player").src = signedUrl;
+})();
+    </script>
+</body>
+</html>
