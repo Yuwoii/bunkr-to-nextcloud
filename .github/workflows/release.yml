@@ -16,17 +16,13 @@ jobs:
     name: tests
     uses: ./.github/workflows/ci.yml
 
-  images:
-    name: image (${{ matrix.part }})
+  image:
+    name: image
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: true
-      matrix:
-        part: [worker, bot]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -39,29 +35,29 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/bunkr-to-nextcloud-${{ matrix.part }}
+          images: ghcr.io/${{ github.repository_owner }}/bunkr-to-nextcloud
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
           labels: |
-            org.opencontainers.image.title=bunkr-to-nextcloud-${{ matrix.part }}
+            org.opencontainers.image.title=bunkr-to-nextcloud
             org.opencontainers.image.licenses=MIT
       - uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.part }}
+          context: .
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.part }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.part }}
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,mode=max,scope=image
 
   release:
     name: GitHub release
-    needs: images
+    needs: image
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -77,11 +73,10 @@ jobs:
           if [ ! -s notes.md ]; then echo "no CHANGELOG entry for $ver" >&2; exit 1; fi
           {
             echo
-            echo "### Images"
+            echo "### Image"
             echo
             echo '```'
-            echo "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bunkr-to-nextcloud-worker:$ver"
-            echo "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bunkr-to-nextcloud-bot:$ver"
+            echo "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bunkr-to-nextcloud:$ver"
             echo '```'
             echo
             echo "linux/amd64 + linux/arm64. Set \`BUNKR_VERSION=$ver\` in \`.env\`, then \`docker compose pull && docker compose up -d\`."
@@ -90,8 +85,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # A tag with a suffix (v2.1.0-rc.1) is a pre-release: no :latest image (see above), marked on GitHub.
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md $pre
           else
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag $pre
           fi

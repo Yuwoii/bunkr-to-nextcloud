@@ -6,16 +6,17 @@ body:
     attributes:
       value: |
         **`BK_PARSE` on every link?** Bunkr probably changed its page layout or domains — check open issues first.
-        Never paste Discord tokens, signed CDN URLs (`?token=…&ex=…`), or links to the content you downloaded.
+        Never paste Discord tokens, Nextcloud app passwords, signed CDN URLs (`?token=…&ex=…`), or links to the content you downloaded.
+        Still on v1? Say so in the version field (v1 lives on the `release/1.x` branch).
   - type: input
     id: version
-    attributes: { label: Version, description: "BUNKR_VERSION / image tag or git commit", placeholder: "1.0.0" }
+    attributes: { label: Version, description: "BUNKR_VERSION / image tag or git commit", placeholder: "2.0.0" }
     validations: { required: true }
   - type: dropdown
     id: part
     attributes:
       label: Which part?
-      options: [bot, worker, host units (rescan), setup / docs]
+      options: [Discord bot (links / replies), Bunkr download, Nextcloud upload, CLI (fetch), setup / Docker / docs]
     validations: { required: true }
   - type: input
     id: code
@@ -31,5 +32,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: "`docker compose logs worker bot` around the failure (logs never contain tokens, but double-check)."
+      description: "`docker compose logs bunkr-to-nextcloud` around the failure (`LOG_LEVEL=debug` for more) (logs never contain tokens, but double-check)."
       render: text

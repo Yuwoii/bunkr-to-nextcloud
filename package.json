@@ -1,0 +1,26 @@
+{
+  "name": "bunkr-to-nextcloud",
+  "version": "2.0.0",
+  "description": "Paste a Bunkr link in Discord, get the video in your Nextcloud (uploaded over WebDAV).",
+  "license": "MIT",
+  "author": "Yuwoii",
+  "repository": { "type": "git", "url": "https://github.com/Yuwoii/bunkr-to-nextcloud.git" },
+  "type": "module",
+  "private": true,
+  "main": "dist/index.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "discord.js": "^14.27.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}
