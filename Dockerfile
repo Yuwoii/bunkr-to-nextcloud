@@ -2,7 +2,7 @@
 # bunkr-to-nextcloud v2: one container, one process (Discord bot + download + WebDAV upload).
 
 # ---- build: compile TypeScript, then drop dev dependencies -----------------------------------------------------------
-FROM node:22-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -13,7 +13,7 @@ RUN npm run build \
  && npm cache clean --force
 
 # ---- runtime ----------------------------------------------------------------------------------------------------------
-FROM node:22-alpine
+FROM node:25-alpine
 RUN apk add --no-cache tini \
  && mkdir -p /data \
  && chown 1000:1000 /data
