@@ -1,0 +1,18 @@
+# Only package.json, the lockfile, tsconfig*.json, src/ and LICENSE are needed to build the image.
+.git
+.github
+.env
+.env.*
+*.env
+node_modules
+dist
+data
+coverage
+test
+docs
+*.md
+docker-compose*.yml
+Dockerfile
+.dockerignore
+*.part
+*.tgz

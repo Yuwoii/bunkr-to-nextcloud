@@ -6,222 +6,245 @@
 
 Paste a Bunkr link in a private Discord channel, get the video in your Nextcloud.
 
-You post a Bunkr **single-file** link (`https://bunkr.<tld>/f/<slug>`) as a message in one Discord channel. A small
-bot accepts it (📥), a separate worker downloads the video straight into a folder of your Nextcloud, and the bot
-replies ✅ with the file name and size, or ❌ with a reason code. The file then shows up in Nextcloud, and in any
-media server (Jellyfin, Plex, …) that reads the same folder.
+You post a Bunkr **single-file** link (`https://bunkr.<tld>/f/<slug>`) in one Discord channel. The bot accepts it
+(📥), downloads the video, uploads it to a folder in your Nextcloud over WebDAV, and replies ✅ with the file name,
+size and time, or ❌ with a reason code. Nextcloud indexes the file as it arrives, so it shows up in the web UI, the
+sync clients and any media server that reads that folder.
 
-It is plain code: no LLM, no headless browser, no Docker socket, no published ports.
+One container, one process. It talks to Nextcloud only through its normal WebDAV API with an app password, so
+Nextcloud can run on the same host, on another machine or at a hosting provider. No host setup, no file
+permissions to line up, no Docker socket, no published ports, no LLM, no headless browser.
+
+> **Coming from v1?** v2 is a rewrite with a different setup. Read [docs/migrating-from-v1.md](docs/migrating-from-v1.md).
+> v1 stays available on the [`release/1.x`](https://github.com/Yuwoii/bunkr-to-nextcloud/tree/release/1.x) branch
+> (tag `v1.0.0`, images `bunkr-to-nextcloud-bot` / `bunkr-to-nextcloud-worker`). To stay on v1, run
+> `git fetch && git switch release/1.x` in your checkout before your next `git pull`.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     you([You, in Discord]) -- "https://bunkr.cr/f/…" --> bot
-    subgraph docker [docker compose]
-        bot["bot<br/>(uid 1000, Discord token)"]
-        worker["worker<br/>(Nextcloud uid, no token)"]
+    subgraph container [bunkr-to-nextcloud container]
+        bot["Discord bot<br/>(owner + channel filter)"] -- "queue.json" --> runner["job runner<br/>(one job at a time)"]
+        runner -- "staging/&lt;id&gt;.part" --> data[("/data volume")]
     end
-    bot -- "inbox/&lt;id&gt;.json" --> worker
-    worker -- "page → sign → GET<br/>(allowlisted hosts only)" --> bunkr[(Bunkr)]
-    worker -- ".bunkr-&lt;id&gt;.part → rename" --> folder[("Nextcloud folder")]
-    worker -- "results/&lt;id&gt;.json" --> bot
-    bot -- "✅ / ❌ reply" --> you
-    worker -- "rescan/&lt;id&gt;" --> host["host systemd unit<br/>occ files:scan"]
-    host --> folder
+    runner -- "page → sign → GET<br/>(allowlisted hosts only)" --> bunkr[(Bunkr)]
+    runner -- "WebDAV chunked upload<br/>(app password)" --> nc[(Nextcloud)]
+    runner -- "✅ / ❌ reply" --> you
 ```
 
-| Part | What it does | Docs |
-|---|---|---|
-| [`bot/`](bot/) | Discord bot (discord.js, TypeScript). Owner-only, one channel. Turns links into job files and results into replies. Never contacts Bunkr, never touches Nextcloud data. | [bot/README.md](bot/README.md) |
-| [`worker/`](worker/) | Download worker (Node 22, zero dependencies). One job at a time, runs as the Nextcloud uid. | [worker/README.md](worker/README.md) |
-| [`host/`](host/) | Optional systemd `.path` + `.service` that runs `occ files:scan` when a download finished, so Nextcloud lists the file right away. | [host/README.md](host/README.md) |
-| [`docs/architecture.md`](docs/architecture.md) | Design decisions, file contracts, observed Bunkr behaviour. | |
+1. The bot reads top-level messages from **you** in **one channel**, extracts up to 5 single-file links and adds
+   one job per link to a persistent queue (`/data/queue.json`). It reacts 📥.
+2. The runner takes one job at a time: it fetches the Bunkr page (as text), asks Bunkr's signing service for a
+   download token, and streams the video into `/data/staging/<id>.part`, resuming with `Range` after a failed
+   attempt.
+3. It checks the size and the file's magic bytes (mp4/m4v/mov/mkv/webm only), picks a sanitised file name from the
+   page title (` (2)`, ` (3)`, … if the name is taken; nothing is ever overwritten), and uploads it with Nextcloud's
+   [chunked upload v2](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/chunking.html).
+   Nextcloud assembles the chunks and indexes the file at once.
+4. The staging file is deleted, the slug is remembered (posting the same link again answers "already in …"), and
+   the bot replies to your message.
+
+Details: [docs/architecture.md](docs/architecture.md).
 
 ## Security model
 
-- **Owner-only.** The bot acts only on top-level messages from one Discord user id in one channel. Everything
-  else (other users, other channels, threads, DMs, bots, webhooks) is ignored silently.
+- **Owner-only.** Only top-level messages from one Discord user id in one channel are acted on. Everything else
+  (other users, other channels, threads, DMs, bots, webhooks, system messages) is ignored silently.
 - **No LLM, no commands.** Links are recognised with fixed rules; message text is never interpreted.
-- **Split privileges.** The bot holds the Discord token but has no Nextcloud access and never contacts Bunkr (it
-  has network access only because Discord needs it; there is no egress firewall, see
-  [docs/architecture.md](docs/architecture.md)). The worker downloads but holds no token. Neither gets the Docker socket. Both run with a read-only root
-  filesystem, all capabilities dropped, `no-new-privileges`, memory/CPU/PID limits.
-- **Host allowlists.** The worker fetches only the Bunkr page host, the signing service and the media CDN, each
-  checked against an anchored regex. https only, `redirect: "manual"` (a redirect is followed only if it stays on
-  the allowlist). No other URL found on a page is ever fetched.
+- **Dedicated Nextcloud app password.** Create one just for this bot (see below) so you can revoke it on its own
+  without touching your real password. Be aware of what it can do: a Nextcloud app password acts **as your user**
+  with access to **all of your files** over WebDAV (Nextcloud has no folder-scoped app passwords). The bot itself
+  only ever creates folders and files inside `NEXTCLOUD_FOLDER`, checks whether a name there is taken, and
+  deletes only what it created itself (its temporary upload folder, or a file it just uploaded whose size came out
+  wrong); it never lists, reads or changes anything else. If you want a hard
+  limit, run the bot with a separate Nextcloud user that owns only the target folder, and share that folder with
+  your main account.
+- **Credentials stay on their origin.** Every request to Nextcloud carries Basic auth, so redirects are never
+  followed (a 3xx is an error). Plain `http://` is allowed for a Nextcloud on the same Docker network or LAN and
+  logs a warning when the host is a public name.
+- **Host allowlists for Bunkr.** Only the Bunkr page host, the signing service and the media CDN are contacted,
+  each checked against an anchored regex. https only, `redirect: "manual"` (a redirect is followed only if it stays
+  on the allowlist, at most 3 hops). No other URL found on a page is ever fetched.
 - **No headless browser.** The Bunkr page carries third-party ad scripts; it is parsed as text and never executed.
 - **No `HEAD` requests** (Bunkr's CDN answers 403); sizes come from the `GET` itself.
-- **Tokens never logged.** The Discord token, the Bunkr sign token and the signed media URL never appear in a log
-  line or a result file; log and result text is redacted on the way out.
-- **Only videos are kept.** The file type is decided by magic bytes (mp4/m4v/mov/mkv/webm), plus a size cap, a
-  free-space floor, a stall timer and a per-job deadline.
-- **Half-downloads are invisible to Nextcloud.** Data streams into `.bunkr-<id>.part` (Nextcloud skips `*.part`,
-  media servers skip dot-files) and is renamed in the same directory only after the checks pass. Existing files
-  are never overwritten.
-- **Untrusted text stays untrusted.** File names are sanitised (no path separators, control or bidi characters);
-  worker text in Discord replies is length-capped, single-line, markdown-escaped, with mentions disabled.
+- **Secrets never logged.** Every log line goes through a redactor: the Discord token, the app password (also in
+  its Basic-auth form), Bunkr sign tokens and signed URLs never appear in the log or in a Discord reply. Error
+  replies are short fixed texts, never server bodies.
+- **Only videos are kept.** The type is decided by magic bytes, plus a size cap, a free-space floor, a stall timer
+  and a per-job deadline. A rejected download is deleted before anything is uploaded.
+- **Half-uploads are invisible.** Chunks go to Nextcloud's private upload area and appear in your folder only when
+  Nextcloud assembles the finished file; the size is verified afterwards.
+- **Container hardening.** Runs as uid 1000, read-only root filesystem, all capabilities dropped,
+  `no-new-privileges`, memory/CPU/PID limits, no published ports. It needs outbound access to Discord, Bunkr and
+  your Nextcloud only.
 
 Found a hole? See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-Requirements: Linux with Docker Compose v2, a Nextcloud whose data directory is on the same host (the official
-`nextcloud` Docker image is assumed below), and a Discord server you control.
+Requirements: Docker with Compose v2, a Nextcloud you can log in to (a currently supported release; the upload
+uses Nextcloud's chunked upload v2 API), and a Discord server where you can add a bot.
 
-**1. Create the Discord bot.** Developer Portal → New Application → Bot → Reset Token; enable the **Message
-Content** intent; invite it with the `bot` scope and permissions View Channel, Read Message History, Send Messages,
-Add Reactions (`68672`). Copy your user id and the channel id (Developer Mode → Copy ID). Step by step:
-[bot/README.md](bot/README.md#discord-application-setup).
+**1. Create the Discord bot.**
 
-**2. Pick the target folder.** Create it in Nextcloud (web UI or sync client), e.g. `Videos`, so it exists in
-Nextcloud's database and on disk at `<datadirectory>/<user>/files/Videos`:
+1. [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**.
+2. **Bot** → **Reset Token** → copy it (`DISCORD_BOT_TOKEN`). Turn on **Message Content Intent** under
+   *Privileged Gateway Intents*. You can turn *Public Bot* off.
+3. **OAuth2 → URL Generator**: scope `bot`; permissions **View Channel**, **Read Message History**, **Send
+   Messages**, **Add Reactions** (permission integer `68672`). Open the generated URL and add the bot to your
+   server. Make sure it can see the channel you want to use.
+4. In Discord, **Settings → Advanced → Developer Mode** on. Right-click yourself → **Copy User ID**
+   (`DISCORD_OWNER_ID`), right-click the channel → **Copy Channel ID** (`DISCORD_CHANNEL_ID`).
 
-```sh
-# data dir as seen INSIDE the Nextcloud container; NEXTCLOUD_FOLDER is the matching HOST path
-docker exec -u 33 nextcloud php occ config:system:get datadirectory
-# the owner of the folder is the uid:gid the worker must run as
-sudo stat -c '%u:%g' /srv/nextcloud/data/admin/files/Videos
-```
+**2. Create a Nextcloud app password.** In Nextcloud: your avatar → **Settings** → **Security** → *Devices &
+sessions* → enter a name such as `bunkr-to-nextcloud` → **Create new app password**. Copy the password
+(`NEXTCLOUD_APP_PASSWORD`) and the login name shown with it (`NEXTCLOUD_USER`).
 
 **3. Configure.**
 
 ```sh
 git clone https://github.com/Yuwoii/bunkr-to-nextcloud.git && cd bunkr-to-nextcloud
 cp .env.example .env && chmod 600 .env
-$EDITOR .env      # DATA_DIR, NEXTCLOUD_FOLDER, WORKER_UID/GID, DISCORD_*
+$EDITOR .env      # DISCORD_*, NEXTCLOUD_URL, NEXTCLOUD_USER, NEXTCLOUD_APP_PASSWORD, NEXTCLOUD_FOLDER
 ```
 
-**4. Create the spool directories** (needs root; idempotent, prints every change; `--dry-run` to preview):
+You only need `docker-compose.yml` and `.env`; cloning is just the easiest way to get both.
+
+**4. Start.**
 
 ```sh
-sudo scripts/setup-dirs.sh
-```
-
-| Dir under `DATA_DIR` | Owner | Mode | Purpose |
-|---|---|---|---|
-| `inbox/` | bot | 2755 (files 0644) | job files; mounted read-only into the worker |
-| `results/` | worker | 0755 | result files; mounted read-only into the bot |
-| `state/` | worker | 0755 | `state.json` (dedupe) + `heartbeat` |
-| `rescan/` | worker : rescan group | 2775 | trigger files for `host/` |
-| `bot-state/` | bot | 0700 | `replied.json` |
-
-**5. Start.**
-
-```sh
-docker compose pull          # prebuilt images from ghcr.io (amd64 + arm64), tag = BUNKR_VERSION
+docker compose pull          # prebuilt image from ghcr.io (amd64 + arm64), tag = BUNKR_VERSION
 docker compose up -d
 docker compose logs -f
 ```
 
-Prefer building yourself? `docker compose up -d --build` builds both images from `./worker` and `./bot` instead.
+Prefer building yourself? `docker compose up -d --build`.
 
-Post `https://bunkr.<tld>/f/<slug>` in the channel: 📥 right away, ✅ or ❌ when the download is done.
+Post `https://bunkr.<tld>/f/<slug>` in the channel: 📥 right away, then ✅ or ❌ when the job is done.
 
-**6. Let Nextcloud index new files** (recommended). The worker drops a trigger file per finished download;
-install the host units once:
+### Nextcloud on the same host
+
+If Nextcloud runs in Docker on the same machine, let the bot join its network and use the service name, so uploads
+never leave the host: uncomment the `networks:` blocks at the end of `docker-compose.yml`, set the network name
+(`docker network ls`), and set `NEXTCLOUD_URL=http://nextcloud` (your Nextcloud service name). If Nextcloud
+rejects the request with "Access through untrusted domain", add that name to `trusted_domains` in its
+`config.php`, or use the public URL instead.
+
+### Behind a reverse proxy or Cloudflare
+
+Each chunk is one request of `CHUNK_MB` (default 64 MiB). Proxies that cap request bodies (Cloudflare: 100 MB on
+the free plans, nginx: `client_max_body_size`) must allow that, or lower `CHUNK_MB`.
+
+## CLI mode
+
+Download one link without Discord, for scripts or testing. It uses the same data volume (so dedupe is shared) and
+the same lock, so stop the bot first:
 
 ```sh
-sudo host/install.sh --rescan-dir /srv/bunkr-to-nextcloud/rescan --user <a user in the docker group> \
-  --nc-path admin/files/Videos --container nextcloud
+docker compose stop bunkr-to-nextcloud
+docker compose run --rm bunkr-to-nextcloud fetch https://bunkr.cr/f/<slug>
+docker compose start bunkr-to-nextcloud
 ```
 
-`--nc-path` is `<nextcloud user>/files/<folder>` and must match `NEXTCLOUD_FOLDER`. The service must be able to
-delete the triggers, so its group must own `rescan/`: either set `RESCAN_GID` in `.env` to the `--user` account's
-primary group and re-run `sudo scripts/setup-dirs.sh`, or pass `--group <group with gid RESCAN_GID>` to
-`install.sh`. `install.sh` checks this and refuses to install otherwise. No systemd, or you
-index another way? See [host/README.md](host/README.md#without-systemd), or set `BUNKR_RESCAN_DIR=off`.
+It prints exactly one JSON line on stdout (logs go to stderr) and exits `0` for `ok`/`duplicate`, `1` for an
+error, `2` for a usage error:
 
-### Other Nextcloud images
+```json
+{"status":"ok","file":"Sample Clip.mp4","bytes":52428800,"seconds":42}
+```
 
-The worker must run as the uid/gid that owns the Nextcloud data directory, so downloads belong to Nextcloud.
-
-| Image | `WORKER_UID:WORKER_GID` |
-|---|---|
-| `nextcloud` (official, Debian/Apache or FPM) | `33:33` (default) |
-| `nextcloud:*-fpm-alpine` | `82:82` |
-| linuxserver.io `nextcloud`, AIO, others | whatever `stat -c '%u:%g' <data dir>` shows |
-
-Set them in `.env`, re-run `sudo scripts/setup-dirs.sh`, `docker compose up -d`. If `occ` must run as another
-user, pass `--occ-user` to `host/install.sh`.
+The `DISCORD_*` variables are not needed in CLI mode.
 
 ## Configuration
 
-Everything is set in `.env` (see [`.env.example`](.env.example), every variable is commented).
+Everything is set in `.env` (see [`.env.example`](.env.example), every variable is commented). Invalid values stop
+the container at start with a clear message.
 
-| Variable | Default | Used by | Meaning |
-|---|---|---|---|
-| `DATA_DIR` | (required) | compose, setup-dirs | host spool directory |
-| `NEXTCLOUD_FOLDER` | (required) | compose | host path of the target folder inside the Nextcloud data dir |
-| `WORKER_UID` / `WORKER_GID` | `33` / `33` | compose, setup-dirs | worker user = Nextcloud data owner |
-| `BOT_UID` / `BOT_GID` | `1000` / `1000` | compose, setup-dirs | bot user |
-| `RESCAN_GID` | `BOT_GID` | setup-dirs | group of `rescan/` = primary group of the host rescan user |
-| `DISCORD_BOT_TOKEN`, `DISCORD_OWNER_ID`, `DISCORD_CHANNEL_ID` | (required) | bot | see [bot/README.md](bot/README.md#configuration) |
-| `BUNKR_DEST_LABEL` | `Videos` | bot | folder name shown in ✅ replies |
-| `BUNKR_HOST_RE` | `^(www\.)?bunkrr?\.[a-z]{2,6}$` | bot + worker | Bunkr page hosts (bot link filter **and** worker page allowlist) |
-| `BUNKR_SIGN_HOST_RE` | `^[a-z0-9-]+\.cdn\.cr$` | worker | signing service host |
-| `BUNKR_MEDIA_HOST_RE` | `^[a-z0-9-]+\.(scdn\.st\|cdn\.cr)$` | worker | media CDN hosts |
-| `BUNKR_MAX_FILE_GB` | `5` | worker | per-file size cap |
-| `BUNKR_MIN_FREE_GB` | `20` | worker | free space that must remain after a download |
-| `BUNKR_ATTEMPTS` | `4` | worker | attempts per job (backoff 10 s / 60 s / 5 min, re-signed each time) |
-| `BUNKR_STALL_SECONDS` | `120` | worker | abort an attempt when no bytes arrive |
-| `BUNKR_TOTAL_TIMEOUT_MIN` | `120` | worker | hard deadline per job |
-| `BUNKR_POLL_MS` | `5000` | worker | inbox poll interval |
-| `BUNKR_RESCAN_DIR` | `/rescan` | worker | trigger files for `host/`; `off` disables them |
+| Variable | Default | Meaning |
+|---|---|---|
+| `DISCORD_BOT_TOKEN` | (required for the bot) | bot token |
+| `DISCORD_OWNER_ID` | (required for the bot) | the only Discord user whose messages are acted on |
+| `DISCORD_CHANNEL_ID` | (required for the bot) | the channel the bot listens in |
+| `NEXTCLOUD_URL` | (required) | base URL, e.g. `https://cloud.example.com`, `https://example.com/nextcloud` or `http://nextcloud` |
+| `NEXTCLOUD_USER` | (required) | Nextcloud login name |
+| `NEXTCLOUD_APP_PASSWORD` | (required) | dedicated app password (never logged) |
+| `NEXTCLOUD_FOLDER` | `Videos` | target folder relative to your files root; created if missing; sub-folders allowed, no `..` |
+| `BUNKR_HOST_RE` | `^(www\.)?bunkrr?\.[a-z]{2,6}$` | Bunkr page hosts (link filter **and** page allowlist) |
+| `BUNKR_SIGN_HOST_RE` | `^[a-z0-9-]+\.cdn\.cr$` | signing service host |
+| `BUNKR_MEDIA_HOST_RE` | `^[a-z0-9-]+\.(scdn\.st\|cdn\.cr)$` | media CDN hosts |
+| `MAX_FILE_GB` | `5` | per-file size cap (GiB) |
+| `MIN_FREE_GB` | `2` | free space that must remain on the data volume beyond the staged file (GiB) |
+| `CHUNK_MB` | `64` | upload chunk size (MiB), clamped to 5..1024 |
+| `ATTEMPTS` | `4` | attempts per Bunkr page fetch, per download (re-signed every attempt) and per Nextcloud request, incl. every chunk (backoff 10 s, 60 s, then 5 min) |
+| `STALL_SECONDS` | `120` | abort a download attempt when no bytes arrive for this long |
+| `TOTAL_TIMEOUT_MIN` | `120` | hard deadline per job (download + upload) |
+| `LOG_LEVEL` | `info` | `info` or `debug` |
+| `BUNKR_VERSION` | `latest` | image tag used by `docker-compose.yml` |
 
-Full reference: [worker/README.md](worker/README.md#environment), [bot/README.md](bot/README.md#configuration),
-[host/README.md](host/README.md). Regexes in `.env` go in single quotes; a regex hard-coded in
-`docker-compose.yml` must write `$` as `$$`.
+The host regexes must be anchored (`^…$`) and valid, or the container refuses to start. `DATA_DIR` is fixed to
+`/data` by `docker-compose.yml`.
+
+### Data volume
+
+`/data` holds `queue.json` (pending jobs), `state.json` (downloaded slugs and answered jobs), `staging/` (the
+download in progress; emptied at every start), `heartbeat` (for the healthcheck) and `.lock`. The default is a named
+Docker volume; `docker-compose.yml` shows the bind-mount alternative (the directory must be owned by uid 1000). The
+volume needs room for the largest file you download plus `MIN_FREE_GB`.
 
 ## Reason codes
 
 | Code | Meaning |
 |---|---|
-| `BK_BADURL` | not a Bunkr single-file link (bot; nothing queued) |
-| `BK_ALBUM` | album links (`/a/…`) aren't supported; paste the single-file links (bot; nothing queued) |
+| `BK_BADURL` | not a Bunkr single-file link (nothing queued) |
+| `BK_ALBUM` | album links (`/a/…`) aren't supported; paste the single-file links (nothing queued) |
 | `BK_PARSE` | page not found or its layout changed, or a host isn't on the allowlist |
 | `BK_SIGN` | Bunkr's signing service failed |
 | `BK_HTTP` | download failed after all attempts (HTTP error, stall, truncated body) |
 | `BK_TYPE` | not an mp4/m4v/mov/mkv/webm video; nothing kept |
-| `BK_TOOBIG` | larger than `BUNKR_MAX_FILE_GB` |
-| `BK_DISK` | not enough free space |
-| `BK_TIMEOUT` | took longer than `BUNKR_TOTAL_TIMEOUT_MIN` |
-| `BK_INTERNAL` | inbox not writable, invalid job file, local error or bug: check the logs |
+| `BK_TOOBIG` | larger than `MAX_FILE_GB` |
+| `BK_DISK` | not enough free space on the data volume |
+| `BK_TIMEOUT` | the job took longer than `TOTAL_TIMEOUT_MIN` |
+| `BK_UPLOAD` | the upload to Nextcloud failed after all attempts (or Nextcloud answered unexpectedly) |
+| `BK_NCAUTH` | Nextcloud refused the login (401/403): check `NEXTCLOUD_USER` and the app password |
+| `BK_NCQUOTA` | your Nextcloud quota is full (507) |
+| `BK_INTERNAL` | local error or bug: check `docker compose logs` |
 
-A ✅ "already in …" reply means the same slug was downloaded before and the file still exists. To fetch it again,
-delete the file in Nextcloud.
+A ✅ "already in …" reply means the same slug was uploaded before and the file is still there. To fetch it again,
+delete or rename the file in Nextcloud.
 
 ## When Bunkr changes something
 
-- **New domain** (Bunkr rotates TLDs regularly): if links on a new domain are rejected with `BK_BADURL`, widen
-  `BUNKR_HOST_RE` in `.env`. It feeds **both** the bot's link filter and the worker's page allowlist
-  (`BUNKR_PAGE_HOST_RE`), so they stay in sync; if you run the containers some other way, update both variables
-  together. Then `docker compose up -d`. Widen the regex, never replace it with `.*`.
-- **New CDN or signing host:** jobs fail with `BK_PARSE` ("… host isn't on the allowlist"); widen `BUNKR_MEDIA_HOST_RE` /
-  `BUNKR_SIGN_HOST_RE`.
+- **New domain** (Bunkr rotates TLDs regularly): links on a new domain are answered with `BK_BADURL`. Widen
+  `BUNKR_HOST_RE` in `.env` (it is both the link filter and the page allowlist), then `docker compose up -d`.
+  Widen the regex, never replace it with `.*`.
+- **New CDN or signing host:** jobs fail with `BK_PARSE` ("… host isn't on the allowlist"); widen
+  `BUNKR_MEDIA_HOST_RE` / `BUNKR_SIGN_HOST_RE`.
 - **New page layout:** jobs fail with `BK_PARSE` on pages that open fine in a browser. The parser in
-  `worker/src/bunkr.mjs` needs an update (pull requests welcome; please add a synthetic fixture, never a saved real
+  `src/bunkr/page.ts` needs an update (pull requests welcome; please add a synthetic fixture, never a saved real
   page).
 
 ## Limitations and non-goals
 
 - Single-file links only (`/f/<slug>`); **no albums**.
 - **Videos only** (mp4, m4v, mov, mkv, webm).
-- **One download at a time**, up to 5 links per message, queued in order.
+- **One job at a time**, up to 5 links per message, queued in order.
 - No progress messages, no cancel command, no multi-user support, no other file hosts.
-- Nextcloud must store its data on a local filesystem the worker can bind-mount (no S3 primary storage).
+- A restart drops the download in progress; that job starts again from zero after the restart.
 - It depends on how a third-party site works today, and will break when that changes.
 
 ## Development
 
 ```sh
-(cd worker && node --test test/*.test.mjs)                    # no network, local fake server
-(cd bot && npm ci && npm run typecheck && npm test)
-shellcheck -x host/*.sh scripts/*.sh
-cp .env.example .env && docker compose config --quiet; rm .env
+npm ci
+npm run typecheck
+npm test            # no network: local fake Bunkr + fake Nextcloud
+npm run build
+docker build -t bunkr-to-nextcloud:dev .
 ```
 
-CI runs the same checks plus a Docker build of both images: [.github/workflows/ci.yml](.github/workflows/ci.yml).
+CI runs the same checks plus a Docker build: [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ## Responsible use
 
@@ -231,9 +254,12 @@ Discord or Nextcloud.
 
 ## Upgrading
 
-Read the [CHANGELOG](CHANGELOG.md), then `git pull`, set `BUNKR_VERSION` (or keep `latest`) and
-`docker compose pull && docker compose up -d`. A restart mid-download drops that download's `.part` file and
-the job starts again from zero; pending jobs in `inbox/` are kept.
+Read the [CHANGELOG](CHANGELOG.md), set `BUNKR_VERSION` (or keep `latest`), then
+`docker compose pull && docker compose up -d`. Pending jobs survive the restart; the one that was running starts
+again.
+
+**Upgrading from v1:** v2 replaces both v1 containers, the spool directories and the host units. Follow
+[docs/migrating-from-v1.md](docs/migrating-from-v1.md); it also shows how to carry over v1's dedupe list.
 
 ## License
 

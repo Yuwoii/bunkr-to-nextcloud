@@ -4,10 +4,10 @@ updates:
     directory: /
     schedule: { interval: monthly }
   - package-ecosystem: npm
-    directory: /bot
+    directory: /
     schedule: { interval: monthly }
     groups:
-      bot-deps: { patterns: ["*"] }
+      npm-deps: { patterns: ["*"] }
   - package-ecosystem: docker
-    directories: [/bot, /worker]
+    directory: /
     schedule: { interval: monthly }
